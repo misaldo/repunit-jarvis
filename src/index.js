@@ -78,6 +78,129 @@ function getAgent(messageText) {
   };
 }
 
+
+const DEFAULT_GITHUB_REPOSITORY = "misaldo/repunit";
+async function githubRequest(env, path, options = {}) {
+  if (!env.GITHUB_TOKEN) throw new Error("GITHUB_TOKEN is not configured in Cloudflare.");
+  const response = await fetch("https://api.github.com" + path, {
+    ...options,
+    headers: { Accept: "application/vnd.github+json", Authorization: "Bearer " + env.GITHUB_TOKEN, "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json", ...(options.headers || {}) },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.message || ("GitHub API returned " + response.status));
+  return data;
+}
+function safeRepoPath(path) {
+  return typeof path === "string" && /^(src|tests|supabase\/tests)\/[A-Za-z0-9._/-]+\.(js|mjs|ts|tsx|css|json|md)$/.test(path) && !path.split("/").some((part) => part === "." || part === "..") && !path.toLowerCase().includes("secret") && !path.toLowerCase().includes(".env");
+}
+function encodeBase64(value) {
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+function decodeBase64(value) {
+  const binary = atob(value.replace(/\s/g, ""));
+  return new TextDecoder().decode(Uint8Array.from(binary, (character) => character.charCodeAt(0)));
+}
+function parseModelJson(value) {
+  const cleaned = String(value || "").trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("The AI did not return valid JSON.");
+  return JSON.parse(cleaned.slice(start, end + 1));
+}
+function modelText(result) {
+  return result?.response || result?.result?.response || result?.output_text || "";
+}
+async function getGithubStatus(env) {
+  if (!env.GITHUB_TOKEN) return "GitHub automation is not configured yet. Add a fine-grained GITHUB_TOKEN secret in Cloudflare.";
+  try {
+    const repository = env.GITHUB_REPOSITORY || DEFAULT_GITHUB_REPOSITORY;
+    const data = await githubRequest(env, "/repos/" + repository);
+    return ["GITHUB CONNECTION: ONLINE", "", "Repository: " + data.full_name, "Default branch: " + data.default_branch, "Visibility: " + (data.private ? "private" : "public"), "", "Use /build followed by a specific task to prepare a pull request."].join("\n");
+  } catch (error) {
+    return "GitHub connection failed: " + error.message;
+  }
+}
+async function createGithubPullRequest(task, env) {
+  if (!env.GITHUB_TOKEN) return "GitHub is not connected yet. Add a fine-grained GITHUB_TOKEN secret in Cloudflare, limited to misaldo/repunit with Contents: Read and write, Pull requests: Read and write, and Metadata: Read.";
+  if (!env.AI) return "Workers AI is not configured, so I cannot prepare a code change.";
+  if (!task || task.length > 2000) return "Send /build followed by a task of up to 2,000 characters.";
+  const repository = env.GITHUB_REPOSITORY || DEFAULT_GITHUB_REPOSITORY;
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) return "GITHUB_REPOSITORY must use owner/repository format.";
+  let createdBranch = null;
+  try {
+    const tree = await githubRequest(env, "/repos/" + repository + "/git/trees/main?recursive=1");
+    if (tree.truncated) throw new Error("The repository file tree is too large to safely inspect in one request.");
+    const availablePaths = (tree.tree || []).filter((entry) => entry.type === "blob" && safeRepoPath(entry.path)).map((entry) => entry.path).slice(0, 500);
+    if (!availablePaths.length) throw new Error("No eligible source files were found in the repository.");
+    const planResult = await env.AI.run(AI_MODEL, {
+      messages: [
+        { role: "system", content: "You are a senior engineer working on REPUNIT. Select only the minimum 1 to 3 existing source or test files needed for the task. Return ONLY JSON: {\"paths\":[\"existing/path\"]}. Never select migrations, secrets, environment files, lockfiles, deployment configuration, or files outside the supplied list." },
+        { role: "user", content: JSON.stringify({ task, availablePaths }) },
+      ],
+      max_tokens: 500,
+      temperature: 0.1,
+    });
+    const plan = parseModelJson(modelText(planResult));
+    if (!Array.isArray(plan.paths) || plan.paths.length < 1 || plan.paths.length > 3) throw new Error("The AI did not select between one and three source files.");
+    const selectedPaths = [...new Set(plan.paths)];
+    if (selectedPaths.length !== plan.paths.length || selectedPaths.some((path) => !safeRepoPath(path) || !availablePaths.includes(path))) throw new Error("The AI selected an unsafe or unknown repository path. No files were changed.");
+    const sourceFiles = [];
+    for (const path of selectedPaths) {
+      const file = await githubRequest(env, "/repos/" + repository + "/contents/" + path.split("/").map(encodeURIComponent).join("/") + "?ref=main");
+      if (!file.content || file.encoding !== "base64") throw new Error("Could not read " + path + " as a text file.");
+      const content = decodeBase64(file.content);
+      if (content.length > 18000) throw new Error(path + " is too large for a safe AI edit.");
+      sourceFiles.push({ path, sha: file.sha, content });
+    }
+    const changeResult = await env.AI.run(AI_MODEL, {
+      messages: [
+        { role: "system", content: "You are a careful REPUNIT software engineer. Implement the task using only supplied files. Return ONLY valid JSON: {\"title\":\"short PR title\",\"summary\":\"brief summary\",\"files\":[{\"path\":\"one supplied path\",\"content\":\"complete replacement file content\"}]}. Include 1 to 3 changed files, no markdown fences. Do not invent test results. Never edit migrations, secrets, .env files, lockfiles, or deployment configuration. Preserve unrelated behavior. Add or update tests when appropriate. Keep each file under 25,000 characters." },
+        { role: "user", content: JSON.stringify({ task, files: sourceFiles }) },
+      ],
+      max_tokens: 6000,
+      temperature: 0.15,
+    });
+    const change = parseModelJson(modelText(changeResult));
+    if (!Array.isArray(change.files) || change.files.length < 1 || change.files.length > 3) throw new Error("The AI did not return between one and three changed files.");
+    const originals = new Map(sourceFiles.map((file) => [file.path, file]));
+    const changed = [];
+    for (const file of change.files) {
+      const original = originals.get(file.path);
+      if (!original || !safeRepoPath(file.path) || typeof file.content !== "string" || file.content.length > 25000) throw new Error("The AI returned an unsafe path or invalid file content. No changes were pushed.");
+      if (changed.some((item) => item.path === file.path)) throw new Error("The AI returned a duplicate file path.");
+      changed.push({ ...file, sha: original.sha });
+    }
+    const baseRef = await githubRequest(env, "/repos/" + repository + "/git/ref/heads/main");
+    const slug = task.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 28) || "task";
+    const branchName = "jarvis/" + Date.now() + "-" + slug;
+    await githubRequest(env, "/repos/" + repository + "/git/refs", { method: "POST", body: JSON.stringify({ ref: "refs/heads/" + branchName, sha: baseRef.object.sha }) });
+    createdBranch = branchName;
+    for (const file of changed) {
+      await githubRequest(env, "/repos/" + repository + "/contents/" + file.path.split("/").map(encodeURIComponent).join("/"), {
+        method: "PUT",
+        body: JSON.stringify({ message: "JARVIS: update " + file.path, content: encodeBase64(file.content), branch: branchName, sha: file.sha }),
+      });
+    }
+    const pull = await githubRequest(env, "/repos/" + repository + "/pulls", {
+      method: "POST",
+      body: JSON.stringify({
+        title: String(change.title || "JARVIS code update").slice(0, 120),
+        body: "## JARVIS summary\n" + String(change.summary || task).slice(0, 3000) + "\n\nGenerated from task: " + task + "\n\nGitHub Actions must pass and the diff must be reviewed before merging.",
+        head: branchName,
+        base: "main",
+      }),
+    });
+    return ["PULL REQUEST CREATED", "", String(change.title || pull.title), pull.html_url, "", "Files changed: " + changed.map((file) => file.path).join(", "), "", "Automated checks will run on GitHub. I have not merged this change."].join("\n");
+  } catch (error) {
+    if (createdBranch) await githubRequest(env, "/repos/" + repository + "/git/refs/heads/" + createdBranch, { method: "DELETE" }).catch(() => null);
+    return "I could not create the pull request: " + error.message + ". No change was merged into main.";
+  }
+}
+
+
 async function getReply(messageText, env, telegramMessage = {}) {
   const command = messageText.trim().split(/\s+/, 1)[0].split("@")[0].toLowerCase();
 
@@ -106,6 +229,8 @@ async function getReply(messageText, env, telegramMessage = {}) {
         "/status — System status",
         "/agents — Agent roles",
         "/whoami — Show your Telegram user ID",
+        "/github — Check GitHub connection",
+        "/build <task> — Prepare a code-change pull request",
       ].join("\n");
     case "/status":
       return [
@@ -115,10 +240,14 @@ async function getReply(messageText, env, telegramMessage = {}) {
         "Cloudflare Worker: ONLINE",
         `Workers AI binding: ${env.AI ? "CONFIGURED" : "NOT CONFIGURED"}`,
         `Telegram access restriction: ${env.TELEGRAM_ALLOWED_USER_ID ? "ENABLED" : "NOT CONFIGURED (bot is public)"}`,
-        "GitHub automation: NOT CONNECTED",
+        `GitHub automation: ${env.GITHUB_TOKEN ? "CONFIGURED" : "NOT CONNECTED"}`,
         "",
-        "AI roles can advise and plan. They cannot yet edit the repository or run tests.",
+        "Use /github to check the connection or /build <task> to prepare a pull request.",
       ].join("\n");
+    case "/github":
+      return await getGithubStatus(env);
+    case "/build":
+      return await createGithubPullRequest(messageText.trim().slice(command.length).trim(), env);
     case "/whoami":
       return `Your Telegram user ID: ${telegramMessage?.from?.id ?? "not available"}\nAdd this value as the TELEGRAM_ALLOWED_USER_ID Worker secret to restrict the bot to your account.`;
     case "/agents":
@@ -236,7 +365,7 @@ export default {
         telegramAccessRestricted: Boolean(env.TELEGRAM_ALLOWED_USER_ID),
         aiBindingConfigured: Boolean(env.AI),
         aiModel: env.AI ? AI_MODEL : null,
-        githubAutomation: "not-connected",
+        githubAutomation: env.GITHUB_TOKEN ? "configured" : "not-connected",
       });
     }
 
@@ -289,7 +418,14 @@ export default {
       const message = update?.message;
       if (!message?.text || !message?.chat?.id) return text("OK");
 
-      if (env.TELEGRAM_ALLOWED_USER_ID && String(message.from?.id ?? "") !== String(env.TELEGRAM_ALLOWED_USER_ID)) return text("OK");
+      const telegramUserId = String(message.from?.id ?? "");
+      const isWhoami = message.text.trim().split(/\\s+/, 1)[0].split("@")[0].toLowerCase() === "/whoami";
+      if (!env.TELEGRAM_ALLOWED_USER_ID && !isWhoami) {
+        const setupReply = "Access is locked until you configure TELEGRAM_ALLOWED_USER_ID. Send /whoami to get your numeric Telegram ID, then save it as a Cloudflare Worker secret.";
+        const sent = await telegramApi(env, "sendMessage", { chat_id: message.chat.id, text: setupReply });
+        return sent ? text("OK") : text("Telegram delivery failed", 502);
+      }
+      if (env.TELEGRAM_ALLOWED_USER_ID && telegramUserId !== String(env.TELEGRAM_ALLOWED_USER_ID)) return text("OK");
 
       const reply = await getReply(message.text, env, message);
       const result = await telegramApi(env, "sendMessage", {
