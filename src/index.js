@@ -133,14 +133,14 @@ async function createGithubPullRequest(task, env) {
   try {
     const tree = await githubRequest(env, "/repos/" + repository + "/git/trees/main?recursive=1");
     if (tree.truncated) throw new Error("The repository file tree is too large to safely inspect in one request.");
-    const availablePaths = (tree.tree || []).filter((entry) => entry.type === "blob" && safeRepoPath(entry.path)).map((entry) => entry.path).slice(0, 500);
+    const availablePaths = (tree.tree || []).filter((entry) => entry.type === "blob" && safeRepoPath(entry.path)).map((entry) => entry.path).slice(0, 120);
     if (!availablePaths.length) throw new Error("No eligible source files were found in the repository.");
     const planResult = await env.AI.run(AI_MODEL, {
       messages: [
         { role: "system", content: "You are a senior engineer working on REPUNIT. Select only the minimum 1 to 3 existing source or test files needed for the task. Return ONLY JSON: {\"paths\":[\"existing/path\"]}. Never select migrations, secrets, environment files, lockfiles, deployment configuration, or files outside the supplied list." },
         { role: "user", content: JSON.stringify({ task, availablePaths }) },
       ],
-      max_tokens: 500,
+      max_tokens: 800,
       temperature: 0.1,
     });
     const plan = parseModelJson(modelText(planResult));
@@ -240,7 +240,7 @@ async function getReply(messageText, env, telegramMessage = {}) {
         "Cloudflare Worker: ONLINE",
         `Workers AI binding: ${env.AI ? "CONFIGURED" : "NOT CONFIGURED"}`,
         `Telegram access restriction: ${env.TELEGRAM_ALLOWED_USER_ID ? "ENABLED" : "NOT CONFIGURED (bot is public)"}`,
-        `GitHub automation: ${env.GITHUB_TOKEN ? "CONFIGURED" : "NOT CONNECTED"}`,
+        `GitHub token: ${env.GITHUB_TOKEN ? "PRESENT" : "NOT CONFIGURED"}`,
         "",
         "Use /github to check the connection or /build <task> to prepare a pull request.",
       ].join("\n");
@@ -261,7 +261,7 @@ async function getReply(messageText, env, telegramMessage = {}) {
         "Backend — AI backend advisor: READY",
         "Research — AI research advisor: READY",
         "",
-        "Note: These are role-based AI assistants, not six independent agents. GitHub and execution tools are not connected yet.",
+        "These are focused role prompts, not six independent models. Use /build for a GitHub pull request when the GitHub token is configured.",
       ].join("\n");
   }
 
@@ -419,7 +419,7 @@ export default {
       if (!message?.text || !message?.chat?.id) return text("OK");
 
       const telegramUserId = String(message.from?.id ?? "");
-      const isWhoami = message.text.trim().split(/\\s+/, 1)[0].split("@")[0].toLowerCase() === "/whoami";
+      const isWhoami = message.text.trim().split(/\s+/, 1)[0].split("@")[0].toLowerCase() === "/whoami";
       if (!env.TELEGRAM_ALLOWED_USER_ID && !isWhoami) {
         const setupReply = "Access is locked until you configure TELEGRAM_ALLOWED_USER_ID. Send /whoami to get your numeric Telegram ID, then save it as a Cloudflare Worker secret.";
         const sent = await telegramApi(env, "sendMessage", { chat_id: message.chat.id, text: setupReply });
