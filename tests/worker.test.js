@@ -143,6 +143,75 @@ test("build does not attempt GitHub writes without a token", async () => {
   }
 });
 
+
+test("build creates a scoped branch and pull request instead of writing to main", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  let aiCall = 0;
+  const buildEnv = {
+    ...env,
+    GITHUB_TOKEN: "fake-token",
+    AI: {
+      run: async () => {
+        aiCall += 1;
+        if (aiCall === 1) return { response: "{\"paths\":[\"src/index.tsx\"]}" };
+        return { response: JSON.stringify({
+          title: "Improve REPUNIT screen",
+          summary: "A tested example change.",
+          files: [{ path: "src/index.tsx", content: "export const example = true;" }],
+        }) };
+      },
+    },
+  };
+  globalThis.fetch = async (url, options = {}) => {
+    const target = String(url);
+    calls.push({ url: target, method: options.method || "GET", body: options.body ? JSON.parse(options.body) : null });
+    if (target.includes("/git/trees/main?recursive=1")) {
+      return new Response(JSON.stringify({ truncated: false, tree: [{ type: "blob", path: "src/index.tsx" }] }), { status: 200 });
+    }
+    if (target.includes("/contents/src/index.tsx?ref=main")) {
+      return new Response(JSON.stringify({ content: btoa("export const example = false;"), encoding: "base64", sha: "old-blob-sha" }), { status: 200 });
+    }
+    if (target.endsWith("/git/ref/heads/main")) {
+      return new Response(JSON.stringify({ object: { sha: "main-commit-sha" } }), { status: 200 });
+    }
+    if (target.endsWith("/git/refs") && options.method === "POST") {
+      return new Response(JSON.stringify({ ref: "refs/heads/jarvis/test" }), { status: 201 });
+    }
+    if (target.endsWith("/contents/src/index.tsx") && options.method === "PUT") {
+      assert.equal(JSON.parse(options.body).sha, "old-blob-sha");
+      return new Response(JSON.stringify({ commit: { sha: "new-commit" } }), { status: 200 });
+    }
+    if (target.endsWith("/pulls") && options.method === "POST") {
+      const body = JSON.parse(options.body);
+      assert.equal(body.base, "main");
+      assert.match(body.head, /^jarvis\//);
+      return new Response(JSON.stringify({ html_url: "https://github.com/misaldo/repunit/pull/999", title: body.title }), { status: 201 });
+    }
+    if (target.includes("api.telegram.org")) {
+      const body = JSON.parse(options.body);
+      calls.push({ telegramText: body.text });
+      return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 });
+    }
+    throw new Error("Unexpected request: " + target);
+  };
+  try {
+    const response = await worker.fetch(new Request("https://jarvis.example/telegram", {
+      method: "POST",
+      headers: { "content-type": "application/json", "X-Telegram-Bot-Api-Secret-Token": env.TELEGRAM_WEBHOOK_SECRET },
+      body: JSON.stringify({ message: { text: "/build improve the REPUNIT screen", chat: { id: 123 }, from: { id: 456 } } }),
+    }), buildEnv);
+    assert.equal(response.status, 200);
+    assert.equal(aiCall, 2);
+    assert.equal(calls.some((call) => call.method === "PUT" && call.url.includes("/contents/")), true);
+    assert.equal(calls.some((call) => call.method === "POST" && call.url.endsWith("/pulls")), true);
+    assert.equal(calls.some((call) => call.method === "PUT" && call.url.endsWith("/main")), false);
+    assert.equal(calls.some((call) => call.telegramText?.includes("https://github.com/misaldo/repunit/pull/999")), true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("optional Telegram allowlist blocks other accounts before AI use", async () => {
   const originalFetch = globalThis.fetch;
   let called = false;
