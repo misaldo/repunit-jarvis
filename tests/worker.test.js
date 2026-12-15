@@ -105,10 +105,10 @@ test("whoami is available before the owner allowlist is configured", async () =>
 
 test("GitHub command explains when the token is missing", async () => {
   const originalFetch = globalThis.fetch;
-  let called = false;
-  globalThis.fetch = async () => {
-    called = true;
-    throw new Error("unexpected request");
+  let githubCalled = false;
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith("https://api.github.com/")) githubCalled = true;
+    return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 });
   };
   try {
     const response = await worker.fetch(new Request("https://jarvis.example/telegram", {
@@ -137,7 +137,7 @@ test("build does not attempt GitHub writes without a token", async () => {
       body: JSON.stringify({ message: { text: "/build fix a bug", chat: { id: 123 }, from: { id: 456 } } }),
     }), { ...env, GITHUB_TOKEN: undefined });
     assert.equal(response.status, 200);
-    assert.equal(called, true);
+    assert.equal(githubCalled, false);
   } finally {
     globalThis.fetch = originalFetch;
   }
