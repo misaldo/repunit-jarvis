@@ -82,9 +82,15 @@ function getAgent(messageText) {
 const DEFAULT_GITHUB_REPOSITORY = "misaldo/repunit";
 async function githubRequest(env, path, options = {}) {
   if (!env.GITHUB_TOKEN) throw new Error("GITHUB_TOKEN is not configured in Cloudflare.");
+  const headers = new Headers(options.headers || {});
+  headers.set("Accept", "application/vnd.github+json");
+  headers.set("User-Agent", "REPUNIT-JARVIS");
+  headers.set("Authorization", "Bearer " + env.GITHUB_TOKEN);
+  headers.set("X-GitHub-Api-Version", "2022-11-28");
+  headers.set("Content-Type", "application/json");
   const response = await fetch("https://api.github.com" + path, {
     ...options,
-    headers: { Accept: "application/vnd.github+json", "User-Agent": "REPUNIT-JARVIS", Authorization: "Bearer " + env.GITHUB_TOKEN, "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json", ...(options.headers || {}) },
+    headers,
   });
   const responseText = await response.text();
   let data = {};
@@ -371,6 +377,8 @@ export default {
       return json({
         ok: true,
         service: "repunit-jarvis",
+        buildVersion: "github-ua-verification-2026-12-15",
+        githubUserAgentConfigured: true,
         telegramConfigured: Boolean(
           env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_WEBHOOK_SECRET,
         ),
