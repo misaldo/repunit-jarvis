@@ -31,7 +31,7 @@ async function sendTelegramMessage(env, chatId, text) {
 }
 
 function getReply(text) {
-  const command = text.trim().split(/\\s+/, 1)[0].split("@")[0].toLowerCase();
+  const command = text.trim().split(/\s+/, 1)[0].split("@")[0].toLowerCase();
 
   switch (command) {
     case "/start":
