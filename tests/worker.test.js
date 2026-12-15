@@ -232,3 +232,35 @@ test("optional Telegram allowlist blocks other accounts before AI use", async ()
     globalThis.fetch = originalFetch;
   }
 });
+
+test("GitHub requests always send a User-Agent and health exposes the deployed build", async () => {
+  const healthResponse = await request("/health");
+  const health = await healthResponse.json();
+  assert.equal(health.buildVersion, "github-ua-verification-2026-12-15");
+  assert.equal(health.githubUserAgentConfigured, true);
+
+  const originalFetch = globalThis.fetch;
+  let githubUserAgent = null;
+  globalThis.fetch = async (url, options = {}) => {
+    if (String(url).startsWith("https://api.github.com/")) {
+      const headers = new Headers(options.headers);
+      githubUserAgent = headers.get("user-agent");
+      return new Response(JSON.stringify({ full_name: "misaldo/repunit", default_branch: "main", private: false }), { status: 200 });
+    }
+    if (String(url).startsWith("https://api.telegram.org/")) {
+      return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 });
+    }
+    throw new Error("Unexpected request: " + String(url));
+  };
+  try {
+    const response = await worker.fetch(new Request("https://jarvis.example/telegram", {
+      method: "POST",
+      headers: { "content-type": "application/json", "X-Telegram-Bot-Api-Secret-Token": env.TELEGRAM_WEBHOOK_SECRET },
+      body: JSON.stringify({ message: { text: "/github", chat: { id: 123 }, from: { id: 456 } } }),
+    }), { ...env, GITHUB_TOKEN: "test-github-token" });
+    assert.equal(response.status, 200);
+    assert.equal(githubUserAgent, "REPUNIT-JARVIS");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
