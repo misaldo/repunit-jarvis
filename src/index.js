@@ -10,6 +10,9 @@ const text = (value, status = 200) =>
     headers: { "Content-Type": "text/plain; charset=utf-8" },
   });
 
+const AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+const MAX_MESSAGE_LENGTH = 3000;
+
 async function telegramApi(env, method, body) {
   const response = await fetch(
     `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`,
@@ -25,7 +28,54 @@ async function telegramApi(env, method, body) {
   return result?.ok ? result : null;
 }
 
-function getReply(messageText) {
+function getAgent(messageText) {
+  const firstWord = messageText.trim().split(/\s+/, 1)[0].split("@")[0].toLowerCase();
+  const roles = {
+    "/jarvis": {
+      name: "JARVIS",
+      instruction:
+        "You are JARVIS, the project coordinator for REPUNIT. Clarify goals, break work into safe steps, identify dependencies and report risks. Do not claim to have changed files, run tests, opened PRs, or accessed GitHub. You currently have no external tools.",
+    },
+    "/developer": {
+      name: "DEVELOPER",
+      instruction:
+        "You are REPUNIT's senior software developer. Help design maintainable code changes, explain implementation choices, and provide precise patches when asked. Never claim to edit the repository or run commands. You currently have no external tools.",
+    },
+    "/qa": {
+      name: "QA",
+      instruction:
+        "You are REPUNIT's QA engineer. Analyze requirements, find edge cases, propose test cases, and review code the user provides. Never claim to have executed tests. You currently have no external tools.",
+    },
+    "/uiux": {
+      name: "UI/UX",
+      instruction:
+        "You are REPUNIT's product designer. Follow its dark, premium, mobile-first visual direction, strong hierarchy, minimal copy, red/orange accents, and gold only for ranks or wins. Give practical UX recommendations. You currently have no design or repository tools.",
+    },
+    "/backend": {
+      name: "BACKEND",
+      instruction:
+        "You are REPUNIT's backend engineer. Focus on secure APIs, Supabase/Postgres, data integrity, authorization, migrations, and performance. Never claim to inspect or change the live database. You currently have no external tools.",
+    },
+    "/research": {
+      name: "RESEARCH",
+      instruction:
+        "You are REPUNIT's technical research analyst. Separate verified facts from assumptions, compare options, and identify sources that should be checked. You currently have no web-search tool.",
+    },
+  };
+
+  if (roles[firstWord]) {
+    return { ...roles[firstWord], prompt: messageText.trim().slice(firstWord.length).trim() };
+  }
+
+  return {
+    name: "JARVIS",
+    instruction:
+      "You are JARVIS, the project coordinator for REPUNIT, a social strength-lifting app. Coordinate work across Developer, QA, UI/UX, Backend, and Research perspectives. Be direct, practical, and honest. Do not claim to have changed files, run tests, opened PRs, accessed GitHub, or used tools. You currently have no external tools.",
+    prompt: messageText.trim().replace(/^\/ask\s*/i, ""),
+  };
+}
+
+async function getReply(messageText, env) {
   const command = messageText.trim().split(/\s+/, 1)[0].split("@")[0].toLowerCase();
 
   switch (command) {
@@ -33,19 +83,24 @@ function getReply(messageText) {
       return [
         "REPUNIT JARVIS ONLINE",
         "",
-        "Telegram gateway connected.",
-        "The AI engine is not connected yet.",
+        "Telegram: CONNECTED",
+        "AI engine: CONNECTED",
         "",
-        "Send /help to see available commands.",
+        "Send me a task or use /help.",
       ].join("\n");
     case "/help":
       return [
         "REPUNIT JARVIS — COMMANDS",
         "",
-        "/start — Start JARVIS",
-        "/help — Show commands",
+        "Send any message — JARVIS",
+        "/jarvis — Project coordinator",
+        "/developer — Code and architecture",
+        "/qa — Testing and review",
+        "/uiux — Product design",
+        "/backend — Database and APIs",
+        "/research — Technical research",
         "/status — System status",
-        "/agents — Agent team status",
+        "/agents — Agent roles",
       ].join("\n");
     case "/status":
       return [
@@ -53,26 +108,62 @@ function getReply(messageText) {
         "",
         "Telegram gateway: ONLINE",
         "Cloudflare Worker: ONLINE",
-        "AI engine: NOT CONNECTED",
-        "GitHub repository: CONNECTED",
+        `AI engine: ${env.AI ? "CONNECTED" : "NOT AVAILABLE"}`,
+        "GitHub automation: NOT CONNECTED",
         "",
-        "Automated code changes are not enabled yet.",
+        "AI roles can advise and plan. They cannot yet edit the repository or run tests.",
       ].join("\n");
     case "/agents":
       return [
         "REPUNIT AGENT TEAM",
         "",
-        "JARVIS — Orchestration: planned",
-        "Developer — Code changes: planned",
-        "QA — Testing and review: planned",
-        "UI/UX — Product design: planned",
-        "Backend — Database and APIs: planned",
-        "Research — Technical research: planned",
+        "JARVIS — AI coordinator: READY",
+        "Developer — AI code advisor: READY",
+        "QA — AI test advisor: READY",
+        "UI/UX — AI design advisor: READY",
+        "Backend — AI backend advisor: READY",
+        "Research — AI research advisor: READY",
         "",
-        "Agents will activate after the AI engine is connected.",
+        "Note: These are role-based AI assistants, not six independent agents. GitHub and execution tools are not connected yet.",
       ].join("\n");
-    default:
-      return "Message received. Use /help to see available commands.";
+  }
+
+  if (!env.AI) {
+    return "The AI engine is not available yet. Check the Workers AI binding in Cloudflare.";
+  }
+
+  const agent = getAgent(messageText);
+  if (!agent.prompt) {
+    return `Send a task after / ${agent.name.toLowerCase()} or simply write your message. Example: /developer review the REPUNIT TOP leaderboard architecture`;
+  }
+
+  if (agent.prompt.length > MAX_MESSAGE_LENGTH) {
+    return `Please keep each message under ${MAX_MESSAGE_LENGTH} characters.`;
+  }
+
+  try {
+    const result = await env.AI.run(AI_MODEL, {
+      messages: [
+        {
+          role: "system",
+          content:
+            `${agent.instruction}\n\nProject context: REPUNIT is a social lifting app where people compete in Crews through strength totals, log personal records, and take part in weekly Crew Battles. The product is mobile-first. The user is not an experienced programmer, so explain technical steps simply and avoid unnecessary jargon. Reply in the same language as the user's message.`,
+        },
+        { role: "user", content: agent.prompt },
+      ],
+      max_tokens: 700,
+      temperature: 0.3,
+    });
+
+    const answer =
+      result?.response ||
+      result?.result?.response ||
+      result?.output_text ||
+      "The AI model returned an empty response.";
+
+    return `[${agent.name} · AI]\n\n${String(answer).slice(0, 3500)}`;
+  } catch {
+    return "I couldn't reach the AI model right now. The free daily AI allowance may be exhausted, or the model may be temporarily unavailable. Try again later.";
   }
 }
 
@@ -134,7 +225,8 @@ export default {
         telegramConfigured: Boolean(
           env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_WEBHOOK_SECRET,
         ),
-        aiEngine: "not-connected",
+        aiEngine: env.AI ? "connected" : "not-connected",
+        aiModel: env.AI ? AI_MODEL : null,
       });
     }
 
@@ -187,9 +279,10 @@ export default {
       const message = update?.message;
       if (!message?.text || !message?.chat?.id) return text("OK");
 
+      const reply = await getReply(message.text, env);
       const result = await telegramApi(env, "sendMessage", {
         chat_id: message.chat.id,
-        text: getReply(message.text),
+        text: reply.slice(0, 3900),
         disable_web_page_preview: true,
       });
 
