@@ -75,7 +75,7 @@ function getAgent(messageText) {
   };
 }
 
-async function getReply(messageText, env) {
+async function getReply(messageText, env, telegramMessage = {}) {
   const command = messageText.trim().split(/\s+/, 1)[0].split("@")[0].toLowerCase();
 
   switch (command) {
@@ -84,7 +84,8 @@ async function getReply(messageText, env) {
         "REPUNIT JARVIS ONLINE",
         "",
         "Telegram: CONNECTED",
-        "AI engine: CONNECTED",
+        `Workers AI binding: ${env.AI ? "CONFIGURED" : "NOT CONFIGURED"}`, 
+        "Model availability is checked when you send a task.",
         "",
         "Send me a task or use /help.",
       ].join("\n");
@@ -101,6 +102,7 @@ async function getReply(messageText, env) {
         "/research — Technical research",
         "/status — System status",
         "/agents — Agent roles",
+        "/whoami — Show your Telegram user ID",
       ].join("\n");
     case "/status":
       return [
@@ -108,11 +110,14 @@ async function getReply(messageText, env) {
         "",
         "Telegram gateway: ONLINE",
         "Cloudflare Worker: ONLINE",
-        `AI engine: ${env.AI ? "CONNECTED" : "NOT AVAILABLE"}`,
+        `Workers AI binding: ${env.AI ? "CONFIGURED" : "NOT CONFIGURED"}`,
+        `Telegram access restriction: ${env.TELEGRAM_ALLOWED_USER_ID ? "ENABLED" : "NOT CONFIGURED (bot is public)"}`,
         "GitHub automation: NOT CONNECTED",
         "",
         "AI roles can advise and plan. They cannot yet edit the repository or run tests.",
       ].join("\n");
+    case "/whoami":
+      return `Your Telegram user ID: ${telegramMessage?.from?.id ?? "not available"}\\nAdd this value as the TELEGRAM_ALLOWED_USER_ID Worker secret to restrict the bot to your account.`;
     case "/agents":
       return [
         "REPUNIT AGENT TEAM",
@@ -225,8 +230,10 @@ export default {
         telegramConfigured: Boolean(
           env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_WEBHOOK_SECRET,
         ),
-        aiEngine: env.AI ? "connected" : "not-connected",
+        telegramAccessRestricted: Boolean(env.TELEGRAM_ALLOWED_USER_ID),
+        aiBindingConfigured: Boolean(env.AI),
         aiModel: env.AI ? AI_MODEL : null,
+        githubAutomation: "not-connected",
       });
     }
 
@@ -279,7 +286,9 @@ export default {
       const message = update?.message;
       if (!message?.text || !message?.chat?.id) return text("OK");
 
-      const reply = await getReply(message.text, env);
+      if (env.TELEGRAM_ALLOWED_USER_ID && String(message.from?.id ?? "") !== String(env.TELEGRAM_ALLOWED_USER_ID)) return text("OK");
+
+      const reply = await getReply(message.text, env, message);
       const result = await telegramApi(env, "sendMessage", {
         chat_id: message.chat.id,
         text: reply.slice(0, 3900),
