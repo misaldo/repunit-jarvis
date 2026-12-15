@@ -29,7 +29,7 @@ async function telegramApi(env, method, body) {
 }
 
 function getAgent(messageText) {
-  const firstWord = messageText.trim().split(/\\s+/, 1)[0].split("@")[0].toLowerCase();
+  const firstWord = messageText.trim().split(/\s+/, 1)[0].split("@")[0].toLowerCase();
   const roles = {
     "/jarvis": {
       name: "JARVIS",
@@ -71,12 +71,12 @@ function getAgent(messageText) {
     name: "JARVIS",
     instruction:
       "You are JARVIS, the project coordinator for REPUNIT, a social strength-lifting app. Coordinate work across Developer, QA, UI/UX, Backend, and Research perspectives. Be direct, practical, and honest. Do not claim to have changed files, run tests, opened PRs, accessed GitHub, or used tools. You currently have no external tools.",
-    prompt: messageText.trim().replace(/^\\/ask\\s*/i, ""),
+    prompt: messageText.trim().replace(/^\/ask\s*/i, ""),
   };
 }
 
 async function getReply(messageText, env) {
-  const command = messageText.trim().split(/\\s+/, 1)[0].split("@")[0].toLowerCase();
+  const command = messageText.trim().split(/\s+/, 1)[0].split("@")[0].toLowerCase();
 
   switch (command) {
     case "/start":
@@ -87,7 +87,7 @@ async function getReply(messageText, env) {
         "AI engine: CONNECTED",
         "",
         "Send me a task or use /help.",
-      ].join("\\n");
+      ].join("\n");
     case "/help":
       return [
         "REPUNIT JARVIS — COMMANDS",
@@ -101,7 +101,7 @@ async function getReply(messageText, env) {
         "/research — Technical research",
         "/status — System status",
         "/agents — Agent roles",
-      ].join("\\n");
+      ].join("\n");
     case "/status":
       return [
         "SYSTEM STATUS",
@@ -112,7 +112,7 @@ async function getReply(messageText, env) {
         "GitHub automation: NOT CONNECTED",
         "",
         "AI roles can advise and plan. They cannot yet edit the repository or run tests.",
-      ].join("\\n");
+      ].join("\n");
     case "/agents":
       return [
         "REPUNIT AGENT TEAM",
@@ -125,7 +125,7 @@ async function getReply(messageText, env) {
         "Research — AI research advisor: READY",
         "",
         "Note: These are role-based AI assistants, not six independent agents. GitHub and execution tools are not connected yet.",
-      ].join("\\n");
+      ].join("\n");
   }
 
   if (!env.AI) {
@@ -147,7 +147,7 @@ async function getReply(messageText, env) {
         {
           role: "system",
           content:
-            `${agent.instruction}\\n\\nProject context: REPUNIT is a social lifting app where people compete in Crews through strength totals, log personal records, and take part in weekly Crew Battles. The product is mobile-first. The user is not an experienced programmer, so explain technical steps simply and avoid unnecessary jargon. Reply in the same language as the user's message.`,
+            `${agent.instruction}\n\nProject context: REPUNIT is a social lifting app where people compete in Crews through strength totals, log personal records, and take part in weekly Crew Battles. The product is mobile-first. The user is not an experienced programmer, so explain technical steps simply and avoid unnecessary jargon. Reply in the same language as the user's message.`,
         },
         { role: "user", content: agent.prompt },
       ],
@@ -161,7 +161,7 @@ async function getReply(messageText, env) {
       result?.output_text ||
       "The AI model returned an empty response.";
 
-    return `[${agent.name} · AI]\\n\\n${String(answer).slice(0, 3500)}`;
+    return `[${agent.name} · AI]\n\n${String(answer).slice(0, 3500)}`;
   } catch {
     return "I couldn't reach the AI model right now. The free daily AI allowance may be exhausted, or the model may be temporarily unavailable. Try again later.";
   }
