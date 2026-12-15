@@ -86,8 +86,20 @@ async function githubRequest(env, path, options = {}) {
     ...options,
     headers: { Accept: "application/vnd.github+json", Authorization: "Bearer " + env.GITHUB_TOKEN, "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json", ...(options.headers || {}) },
   });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.message || ("GitHub API returned " + response.status));
+  const responseText = await response.text();
+  let data = {};
+  try { data = responseText ? JSON.parse(responseText) : {}; } catch { data = {}; }
+  if (!response.ok) {
+    const details = [
+      data.message || responseText.slice(0, 500) || "No response details",
+      "HTTP " + response.status,
+      response.headers.get("x-github-request-id") ? "Request ID " + response.headers.get("x-github-request-id") : "",
+      response.headers.get("x-ratelimit-remaining") !== null ? "Rate limit remaining " + response.headers.get("x-ratelimit-remaining") : "",
+      response.headers.get("x-accepted-github-permissions") ? "Required permissions " + response.headers.get("x-accepted-github-permissions") : "",
+      response.headers.get("x-github-sso") ? "SSO " + response.headers.get("x-github-sso") : "",
+    ].filter(Boolean).join(" | ");
+    throw new Error(details);
+  }
   return data;
 }
 function safeRepoPath(path) {
