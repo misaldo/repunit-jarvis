@@ -14,18 +14,21 @@ const AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const MAX_MESSAGE_LENGTH = 3000;
 
 async function telegramApi(env, method, body) {
-  const response = await fetch(
-    `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
-  );
-
-  if (!response.ok) return null;
-  const result = await response.json();
-  return result?.ok ? result : null;
+  try {
+    const response = await fetch(
+      `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    );
+    if (!response.ok) return null;
+    const result = await response.json();
+    return result?.ok ? result : null;
+  } catch {
+    return null;
+  }
 }
 
 function getAgent(messageText) {
@@ -117,7 +120,7 @@ async function getReply(messageText, env, telegramMessage = {}) {
         "AI roles can advise and plan. They cannot yet edit the repository or run tests.",
       ].join("\n");
     case "/whoami":
-      return `Your Telegram user ID: ${telegramMessage?.from?.id ?? "not available"}\\nAdd this value as the TELEGRAM_ALLOWED_USER_ID Worker secret to restrict the bot to your account.`;
+      return `Your Telegram user ID: ${telegramMessage?.from?.id ?? "not available"}\nAdd this value as the TELEGRAM_ALLOWED_USER_ID Worker secret to restrict the bot to your account.`;
     case "/agents":
       return [
         "REPUNIT AGENT TEAM",
@@ -139,7 +142,7 @@ async function getReply(messageText, env, telegramMessage = {}) {
 
   const agent = getAgent(messageText);
   if (!agent.prompt) {
-    return `Send a task after / ${agent.name.toLowerCase()} or simply write your message. Example: /developer review the REPUNIT TOP leaderboard architecture`;
+    return `Send a task after the command or simply write your message. Example: /developer review the REPUNIT TOP leaderboard architecture`;
   }
 
   if (agent.prompt.length > MAX_MESSAGE_LENGTH) {
