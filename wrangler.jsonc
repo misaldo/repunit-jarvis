@@ -2,5 +2,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "repunit-jarvis",
   "main": "src/index.js",
-  "compatibility_date": "2026-12-15"
+  "compatibility_date": "2026-12-15",
+  "ai": {
+    "binding": "AI"
+  }
 }
