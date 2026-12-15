@@ -84,7 +84,7 @@ async function githubRequest(env, path, options = {}) {
   if (!env.GITHUB_TOKEN) throw new Error("GITHUB_TOKEN is not configured in Cloudflare.");
   const response = await fetch("https://api.github.com" + path, {
     ...options,
-    headers: { Accept: "application/vnd.github+json", Authorization: "Bearer " + env.GITHUB_TOKEN, "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json", ...(options.headers || {}) },
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "REPUNIT-JARVIS", Authorization: "Bearer " + env.GITHUB_TOKEN, "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json", ...(options.headers || {}) },
   });
   const responseText = await response.text();
   let data = {};
